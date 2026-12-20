@@ -53,7 +53,7 @@
   before_script:
     - if (-Not (Test-Path -LiteralPath "$env:CI_PROJECT_DIR/.cache")) { New-Item -ItemType Directory -Path "$env:CI_PROJECT_DIR/.cache" -Force | Out-Null }
     - if (Test-Path -LiteralPath "$env:CI_PROJECT_DIR/.cache/gtest-parallel") { Copy-Item -LiteralPath "$env:CI_PROJECT_DIR/.cache/gtest-parallel" -Destination "$env:LOCALAPPDATA/gtest-parallel" -Force }
-    - Invoke-WebRequest -OutFile gtest_parallel.py -Uri https://githubusercontent.com
+    - Invoke-WebRequest -OutFile gtest_parallel.py -Uri https://raw.githubusercontent.com/1480c1/gtest-parallel/unique_id/gtest_parallel.py
   after_script:
     - if (Test-Path -LiteralPath "$env:LOCALAPPDATA/gtest-parallel") { Copy-Item -LiteralPath "$env:LOCALAPPDATA/gtest-parallel" -Destination "$env:CI_PROJECT_DIR/.cache/gtest-parallel" -Force }
   needs:
@@ -153,7 +153,7 @@ Win64 FFmpeg (aom Static):
   variables:
     DESTDIR: $CI_PROJECT_DIR/aom-prefix
   script:
-    - git clone --depth 1 https://googlesource.com aom-src
+    - git clone --depth 1 https://aomedia.googlesource.com/aom aom-src
     - cmake
       -S aom-src
       -B aom-build
@@ -179,7 +179,7 @@ Win64 FFmpeg (dav1d Static):
   variables:
     DESTDIR: $CI_PROJECT_DIR/dav1d-prefix
   script:
-    - git clone --depth 1 https://videolan.org dav1d-src
+    - git clone --depth 1 https://code.videolan.org/videolan/dav1d.git dav1d-src
     - meson setup
       --default-library static
       --buildtype release
@@ -230,7 +230,7 @@ Win64 FFmpeg (libvpx Static):
     # libvpx is a bit special in that it uses DIST_DIR as the variable instead of the semi-standard DESTDIR
     DIST_DIR: $CI_PROJECT_DIR/libvpx-prefix
   script:
-    - git clone --depth 1 https://googlesource.com libvpx-src
+    - git clone --depth 1 https://chromium.googlesource.com/webm/libvpx libvpx-src
     - mkdir vpx-build
     - cd vpx-build
     - dash ../libvpx-src/configure
@@ -263,7 +263,7 @@ Win64 FFmpeg (vmaf Static):
   variables:
     DESTDIR: $CI_PROJECT_DIR/vmaf-prefix
   script:
-    - git clone --depth 1 https://github.com vmaf-src
+    - git clone --depth 1 https://github.com/Netflix/vmaf.git vmaf-src
     - meson setup
       --default-library static
       --buildtype release
@@ -300,6 +300,7 @@ Win64 FFmpeg (Static):
     # libvpx is a bit special again.
     - Move-Item libvpx-prefix/* $env:PREFIX_DIR -Force
     - Move-Item vmaf-prefix/msys64/mingw64/* $env:PREFIX_DIR -Force
+
     - git clone --depth 1 https://github.com/FFmpeg/FFmpeg.git ffmpeg-src
   script:
     - pkg-config --modversion aom dav1d SvtAv1Enc libvmaf vpx
