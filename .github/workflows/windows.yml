@@ -14,11 +14,10 @@
 
 Win64 GitHub Release:
   stage: release
-  image: https://gitlab.com
+  image: registry.gitlab.com/aomediacodec/aom-testing/ltsc2025
   tags:
     - svt-windows-docker
   rules:
-    # Triggers automatically when a Git tag (e.g., v2.3.0) is pushed
     - if: $CI_COMMIT_TAG
   needs:
     - job: Win64 (MSVC, Tests)
@@ -28,10 +27,10 @@ Win64 GitHub Release:
           - CMAKE_BUILD_TYPE: Release
     - job: Win64 FFmpeg (Static)
       artifacts: true
-      optional: true # Allows release to proceed even if FFmpeg (allow_failure: true) fails
+      optional: true
   script:
     - |
-      # 1. Package the Release binaries and FFmpeg into a versioned ZIP
+      # 1. Package Release binaries and FFmpeg into a versioned ZIP
       $ReleaseDir = "SVT-AV1-$env:CI_COMMIT_TAG-Windows-x64"
       New-Item -ItemType Directory -Path $ReleaseDir -Force | Out-Null
 
@@ -43,22 +42,33 @@ Win64 GitHub Release:
       $ZipName = "$ReleaseDir.zip"
       Compress-Archive -Path "$ReleaseDir/*" -DestinationPath $ZipName -Force
 
-      # 2. Ensure GitHub CLI (gh) is available
-      if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
-        winget install --id GitHub.cli --silent --accept-package-agreements --accept-source-agreements
-        $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+      # 2. Get or create the GitHub Release via REST API
+      $Headers = @{
+        Authorization = "Bearer $env:GITHUB_TOKEN"
+        Accept        = "application/vnd.github+json"
+        "User-Agent"  = "GitLab-CI"
+      }
+      $ApiBase = "https://github.com"
+
+      try {
+        $Release = Invoke-RestMethod -Uri "$ApiBase/tags/$env:CI_COMMIT_TAG" -Headers $Headers -Method Get
+      } catch {
+        $Body = @{
+          tag_name = $env:CI_COMMIT_TAG
+          name     = "SVT-AV1 $env:CI_COMMIT_TAG"
+          body     = "Automated Windows x64 release build from GitLab CI ($env:CI_COMMIT_SHA)."
+        } | ConvertTo-Json
+        $Release = Invoke-RestMethod -Uri $ApiBase -Headers $Headers -Method Post -Body $Body -ContentType "application/json"
       }
 
-      # 3. Create or upload to the GitHub Release
-      # Uses $env:GITHUB_TOKEN automatically for authentication
-      if (gh release view "$env:CI_COMMIT_TAG" --repo "$env:GITHUB_REPO" 2>$null) {
-        gh release upload "$env:CI_COMMIT_TAG" "$ZipName" --repo "$env:GITHUB_REPO" --clobber
-      } else {
-        gh release create "$env:CI_COMMIT_TAG" "$ZipName" `
-          --repo "$env:GITHUB_REPO" `
-          --title "SVT-AV1 $env:CI_COMMIT_TAG" `
-          --notes "Automated Windows x64 release build from GitLab CI ($env:CI_COMMIT_SHA)."
+      # 3. Delete existing asset with the same name (for idempotency) and upload the new ZIP
+      $ExistingAsset = $Release.assets | Where-Object { $_.name -eq $ZipName }
+      if ($ExistingAsset) {
+        Invoke-RestMethod -Uri "$ApiBase/assets/$($ExistingAsset.id)" -Headers $Headers -Method Delete
       }
+
+      $UploadUrl = ($Release.upload_url -replace '\{\?name,label\}', '') + "?name=$ZipName"
+      Invoke-RestMethod -Uri $UploadUrl -Headers $Headers -Method Post -InFile $ZipName -ContentType "application/zip"
 
 .windows-compiler-base:
   extends: .common-ci-base
