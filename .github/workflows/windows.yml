@@ -1,74 +1,16 @@
 #
 # Windows CI jobs
 #
-
-#
-# Anchors
-#
-# Add 'release' to your top-level stages list if not already present:
+# NOTE: Ensure 'release' is included in the `stages:` list of your main .gitlab-ci.yml:
 # stages:
 #   - compile
 #   - test
 #   - ffmpeg
 #   - release
 
-Win64 GitHub Release:
-  stage: release
-  image: registry.gitlab.com/aomediacodec/aom-testing/ltsc2025
-  tags:
-    - svt-windows-docker
-  rules:
-    - if: $CI_COMMIT_TAG
-  needs:
-    - job: Win64 (MSVC, Tests)
-      artifacts: true
-      parallel:
-        matrix:
-          - CMAKE_BUILD_TYPE: Release
-    - job: Win64 FFmpeg (Static)
-      artifacts: true
-      optional: true
-  script:
-    - |
-      # 1. Package Release binaries and FFmpeg into a versioned ZIP
-      $ReleaseDir = "SVT-AV1-$env:CI_COMMIT_TAG-Windows-x64"
-      New-Item -ItemType Directory -Path $ReleaseDir -Force | Out-Null
-
-      Copy-Item -Path "Bin/Release/*.exe", "Bin/Release/*.dll" -Destination $ReleaseDir -Force
-      if (Test-Path -LiteralPath "ffmpeg.exe") {
-        Copy-Item -Path "ffmpeg.exe" -Destination $ReleaseDir -Force
-      }
-
-      $ZipName = "$ReleaseDir.zip"
-      Compress-Archive -Path "$ReleaseDir/*" -DestinationPath $ZipName -Force
-
-      # 2. Get or create the GitHub Release via REST API
-      $Headers = @{
-        Authorization = "Bearer $env:GITHUB_TOKEN"
-        Accept        = "application/vnd.github+json"
-        "User-Agent"  = "GitLab-CI"
-      }
-      $ApiBase = "https://github.com"
-
-      try {
-        $Release = Invoke-RestMethod -Uri "$ApiBase/tags/$env:CI_COMMIT_TAG" -Headers $Headers -Method Get
-      } catch {
-        $Body = @{
-          tag_name = $env:CI_COMMIT_TAG
-          name     = "SVT-AV1 $env:CI_COMMIT_TAG"
-          body     = "Automated Windows x64 release build from GitLab CI ($env:CI_COMMIT_SHA)."
-        } | ConvertTo-Json
-        $Release = Invoke-RestMethod -Uri $ApiBase -Headers $Headers -Method Post -Body $Body -ContentType "application/json"
-      }
-
-      # 3. Delete existing asset with the same name (for idempotency) and upload the new ZIP
-      $ExistingAsset = $Release.assets | Where-Object { $_.name -eq $ZipName }
-      if ($ExistingAsset) {
-        Invoke-RestMethod -Uri "$ApiBase/assets/$($ExistingAsset.id)" -Headers $Headers -Method Delete
-      }
-
-      $UploadUrl = ($Release.upload_url -replace '\{\?name,label\}', '') + "?name=$ZipName"
-      Invoke-RestMethod -Uri $UploadUrl -Headers $Headers -Method Post -InFile $ZipName -ContentType "application/zip"
+#
+# Anchors
+#
 
 .windows-compiler-base:
   extends: .common-ci-base
@@ -113,7 +55,7 @@ Win64 GitHub Release:
     - if (Test-Path -LiteralPath "$env:CI_PROJECT_DIR/.cache/gtest-parallel") { Copy-Item -LiteralPath "$env:CI_PROJECT_DIR/.cache/gtest-parallel" -Destination "$env:LOCALAPPDATA/gtest-parallel" -Force }
     - Invoke-WebRequest -OutFile gtest_parallel.py -Uri https://raw.githubusercontent.com/1480c1/gtest-parallel/unique_id/gtest_parallel.py
   after_script:
-    - Copy-Item -LiteralPath "$env:LOCALAPPDATA/gtest-parallel" -Destination "$env:CI_PROJECT_DIR/.cache/gtest-parallel" -Force
+    - if (Test-Path -LiteralPath "$env:LOCALAPPDATA/gtest-parallel") { Copy-Item -LiteralPath "$env:LOCALAPPDATA/gtest-parallel" -Destination "$env:CI_PROJECT_DIR/.cache/gtest-parallel" -Force }
   needs:
     - Win64 (MSVC, Tests)
 
@@ -358,95 +300,147 @@ Win64 FFmpeg (Static):
     # libvpx is a bit special again.
     - Move-Item libvpx-prefix/* $env:PREFIX_DIR -Force
     - Move-Item vmaf-prefix/msys64/mingw64/* $env:PREFIX_DIR -Force
-    - git clone --depth 1 https://github.com/FFmpeg/FFmpeg.git ffmpeg-src
-  script:
-    - pkg-config --modversion aom dav1d SvtAv1Enc libvmaf vpx
-    # Prep fingerprint for caching the build dir.
-    # This is composed of hashing the compiler + CFLAGS, CXXFLAGS, and LDFLAGS.
-    # If any of these change, the cache will be invalidated and a new build will be forced.
-    # The reason this isn't done in the key: is because we don't have a way to get the hash of the compilers themselves.
-    - |
-      $fingerprint = Invoke-Command -ScriptBlock {
-        $envHashes = 'CC', 'CXX', 'LD', 'CFLAGS', 'CXXFLAGS', 'LDFLAGS' |
-          ForEach-Object {
-            $val = Get-Content -LiteralPath env:$_ -ErrorAction SilentlyContinue
-            if ($null -eq $val) {
-              return
-            }
-            $ms = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($val))
-            $hash = [Security.Cryptography.SHA512]::HashData($ms)
-            $ms.Dispose()
-            '{0}:{1}' -f $_, ([BitConverter]::ToString($hash).Replace('-', ''))
-          }
+- git clone --depth 1 https://github.com/FFmpeg/FFmpeg.git ffmpeg-src
+script:
+- pkg-config --modversion aom dav1d SvtAv1Enc libvmaf vpx
+# Prep fingerprint for caching the build dir.
+# This is composed of hashing the compiler + CFLAGS, CXXFLAGS, and LDFLAGS.
+# If any of these change, the cache will be invalidated and a new build will be forced.
+# The reason this isn't done in the key: is because we don't have a way to get the hash of the compilers themselves.
+- |
+$fingerprint = Invoke-Command -ScriptBlock {
+$envHashes = 'CC', 'CXX', 'LD', 'CFLAGS', 'CXXFLAGS', 'LDFLAGS' |
+ForEach-Object {
+$val = Get-Content -LiteralPath env:$_ -ErrorAction SilentlyContinue
+if ($null -eq $val) {
+return
+}
+$ms = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($val))
+$hash = [Security.Cryptography.SHA512]::HashData($ms)
+$ms.Dispose()
+'{0}:{1}' -f $_, ([BitConverter]::ToString($hash).Replace('-', ''))
+}
+$toolHashes = @($env:CC, $env:CXX, $env:LD) |
+Where-Object { $_ -is [string] } |
+ForEach-Object { $_ -split '\s+' } |
+Where-Object { $.Trim().Length -gt 0 } |
+Sort-Object -Unique |
+ForEach-Object {
+if (($cmd = Get-Command -CommandType Application -Name $ -ErrorAction SilentlyContinue)) {
+$path = (Resolve-Path -LiteralPath $cmd.Source -ErrorAction SilentlyContinue).Path
+$fileHash = Get-FileHash -Algorithm SHA512 -LiteralPath $path
+'{0}:{1}' -f $path.ToLowerInvariant(), $fileHash.Hash
+} else {
+"${_}:[NotFound]"
+}
+}
+$aggregateBytes = [Text.Encoding]::UTF8.GetBytes(($envHashes + $toolHashes -join "`n"))
+$hashBytes = [Security.Cryptography.SHA512]::HashData($aggregateBytes)
+[BitConverter]::ToString($hashBytes).Replace('-', '')
+}
+- $cachedPrint = (Get-Content -LiteralPath ${env:CI_PROJECT_DIR}/ffmpeg-build/.cacheid -ErrorAction SilentlyContinue) ?? ""
+- |
+if ($cachedPrint -ne $fingerprint) {
+Write-Output "Cache miss: $cachedPrint != $fingerprint"
+Remove-Item -LiteralPath ${env:CI_PROJECT_DIR}/ffmpeg-build -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Path ${env:CI_PROJECT_DIR}/ffmpeg-build | Out-Null
+} else {
+Write-Output "Cache hit: $cachedPrint == $fingerprint"
+}
+- cd ${env:CI_PROJECT_DIR}/ffmpeg-build
+# The configure script symlinks src to inside the source folder, which breaks the cache. This is to fixup the existing cache.
+- if (Test-Path -LiteralPath ./src) { Remove-Item -Recurse -Force -Path ./src }
+- bash ../ffmpeg-src/configure
+--arch=x86_64
+--pkg-config-flags="--static"
+--cc="${env:CC}"
+--cxx="${env:CXX}"
+--ld="${env:CXX}"
+--disable-autodetect
+--enable-gpl --enable-static
+--prefix="$env:PREFIX_DIR"
+--enable-libaom
+--enable-libdav1d
+--enable-libsvtav1
+--enable-libvmaf
+--enable-libvpx
+--disable-shared || $(
+$ret = $LASTEXITCODE;
+Get-Content ffbuild/config.log;
+exit $ret
+)
+- make -j $((Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors + 2) install
+- cp ./ffmpeg.exe $env:CI_PROJECT_DIR
+- Set-Content -LiteralPath ${env:CI_PROJECT_DIR}/ffmpeg-build/.cacheid -Value $fingerprint
+- ccache -s
+artifacts:
+untracked: false
+expire_in: 30 day
+paths:
+- ffmpeg.exe
+needs:
+- job: Win64 FFmpeg (SVT-AV1 Static)
+artifacts: true
+- job: Win64 FFmpeg (aom Static)
+artifacts: true
+- job: Win64 FFmpeg (libvpx Static)
+artifacts: true
+- job: Win64 FFmpeg (dav1d Static)
+artifacts: true
+- job: Win64 FFmpeg (vmaf Static)
+artifacts: true
 
-        $toolHashes = @($env:CC, $env:CXX, $env:LD) |
-          Where-Object { $_ -is [string] } |
-          ForEach-Object { $_ -split '\s+' } |
-          Where-Object { $_.Trim().Length -gt 0 } |
-          Sort-Object -Unique |
-          ForEach-Object {
-            if (($cmd = Get-Command -CommandType Application -Name $_ -ErrorAction SilentlyContinue)) {
-              $path = (Resolve-Path -LiteralPath $cmd.Source -ErrorAction SilentlyContinue).Path
-              $fileHash = Get-FileHash -Algorithm SHA512 -LiteralPath $path
-              '{0}:{1}' -f $path.ToLowerInvariant(), $fileHash.Hash
-            } else {
-              "${_}:[NotFound]"
-            }
-          }
+Release jobs
 
-        $aggregateBytes = [Text.Encoding]::UTF8.GetBytes(($envHashes + $toolHashes -join "`n"))
-        $hashBytes = [Security.Cryptography.SHA512]::HashData($aggregateBytes)
-        [BitConverter]::ToString($hashBytes).Replace('-', '')
-      }
-    - $cachedPrint = (Get-Content -LiteralPath ${env:CI_PROJECT_DIR}/ffmpeg-build/.cacheid -ErrorAction SilentlyContinue) ?? ""
-    - |
-      if ($cachedPrint -ne $fingerprint) {
-        Write-Output "Cache miss: $cachedPrint != $fingerprint"
-        Remove-Item -LiteralPath ${env:CI_PROJECT_DIR}/ffmpeg-build -Recurse -Force -ErrorAction SilentlyContinue
-        New-Item -ItemType Directory -Path ${env:CI_PROJECT_DIR}/ffmpeg-build | Out-Null
-      } else {
-        Write-Output "Cache hit: $cachedPrint == $fingerprint"
-      }
-
-    - cd ${env:CI_PROJECT_DIR}/ffmpeg-build
-      # The configure script symlinks src to inside the source folder, which breaks the cache. This is to fixup the existing cache.
-    - if (Test-Path -LiteralPath ./src) { Remove-Item -Recurse -Force -Path ./src }
-    - bash ../ffmpeg-src/configure
-      --arch=x86_64
-      --pkg-config-flags="--static"
-      --cc="${env:CC}"
-      --cxx="${env:CXX}"
-      --ld="${env:CXX}"
-      --disable-autodetect
-      --enable-gpl --enable-static
-      --prefix="$env:PREFIX_DIR"
-      --enable-libaom
-      --enable-libdav1d
-      --enable-libsvtav1
-      --enable-libvmaf
-      --enable-libvpx
-      --disable-shared || $(
-      $ret = $LASTEXITCODE;
-      Get-Content ffbuild/config.log;
-      exit $ret
-      )
-    - make -j $((Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors + 2) install
-    - cp ./ffmpeg.exe $env:CI_PROJECT_DIR
-    - Set-Content -LiteralPath ${env:CI_PROJECT_DIR}/ffmpeg-build/.cacheid -Value $fingerprint
-    - ccache -s
-  artifacts:
-    untracked: false
-    expire_in: 30 day
-    paths:
-      - ffmpeg.exe
-  needs:
-    - job: Win64 FFmpeg (SVT-AV1 Static)
-      artifacts: true
-    - job: Win64 FFmpeg (aom Static)
-      artifacts: true
-    - job: Win64 FFmpeg (libvpx Static)
-      artifacts: true
-    - job: Win64 FFmpeg (dav1d Static)
-      artifacts: true
-    - job: Win64 FFmpeg (vmaf Static)
-      artifacts: true
+Win64 GitHub Release:
+extends: .common-ci-base
+stage: release
+image: registry.gitlab.com/aomediacodec/aom-testing/ltsc2025
+tags:
+- svt-windows-docker
+rules:
+- if: $CI_COMMIT_TAG
+needs:
+- job: Win64 (MSVC, Tests)
+artifacts: true
+parallel:
+matrix:
+- CMAKE_BUILD_TYPE: Release
+- job: Win64 FFmpeg (Static)
+artifacts: true
+optional: true
+script:
+- |
+# 1. Package Release binaries (excluding test executables) and FFmpeg into a versioned ZIP
+$ReleaseDir = "SVT-AV1-$env:CI_COMMIT_TAG-Windows-x64"
+New-Item -ItemType Directory -Path $ReleaseDir -Force | Out-Null
+Copy-Item -Path "Bin/Release/.exe", "Bin/Release/.dll" -Exclude "*Tests.exe" -Destination $ReleaseDir -Force
+if (Test-Path -LiteralPath "ffmpeg.exe") {
+Copy-Item -Path "ffmpeg.exe" -Destination $ReleaseDir -Force
+}
+$ZipName = "$ReleaseDir.zip"
+Compress-Archive -Path "$ReleaseDir/*" -DestinationPath $ZipName -Force
+# 2. Get or create the GitHub Release via GitHub REST API
+$Headers = @{
+Authorization = "Bearer $env:GITHUB_TOKEN"
+Accept        = "application/vnd.github+json"
+"User-Agent"  = "GitLab-CI"
+}
+$ApiBase = "github.com"
+try {
+$Release = Invoke-RestMethod -Uri "$ApiBase/tags/$env:CI_COMMIT_TAG" -Headers $Headers -Method Get
+} catch {
+$Body = @{
+tag_name = $env:CI_COMMIT_TAG
+name     = "SVT-AV1 $env:CI_COMMIT_TAG"
+body     = "Automated Windows x64 release build from GitLab CI ($env:CI_COMMIT_SHA)."
+} | ConvertTo-Json
+$Release = Invoke-RestMethod -Uri $ApiBase -Headers $Headers -Method Post -Body $Body -ContentType "application/json"
+}
+# 3. Delete existing asset with the same name (for idempotency) and upload the new ZIP
+$ExistingAsset = $Release.assets | Where-Object { $_.name -eq $ZipName }
+if ($ExistingAsset) {
+Invoke-RestMethod -Uri "$ApiBase/assets/$($ExistingAsset.id)" -Headers $Headers -Method Delete
+}
+$UploadUrl = ($Release.upload_url -replace '{?name,label}', '') + "?name=$ZipName"
+Invoke-RestMethod -Uri $UploadUrl -Headers $Headers -Method Post -InFile $ZipName -ContentType "application/zip"
