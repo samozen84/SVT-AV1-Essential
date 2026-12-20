@@ -5,6 +5,60 @@
 #
 # Anchors
 #
+# Add 'release' to your top-level stages list if not already present:
+# stages:
+#   - compile
+#   - test
+#   - ffmpeg
+#   - release
+
+Win64 GitHub Release:
+  stage: release
+  image: https://gitlab.com
+  tags:
+    - svt-windows-docker
+  rules:
+    # Triggers automatically when a Git tag (e.g., v2.3.0) is pushed
+    - if: $CI_COMMIT_TAG
+  needs:
+    - job: Win64 (MSVC, Tests)
+      artifacts: true
+      parallel:
+        matrix:
+          - CMAKE_BUILD_TYPE: Release
+    - job: Win64 FFmpeg (Static)
+      artifacts: true
+      optional: true # Allows release to proceed even if FFmpeg (allow_failure: true) fails
+  script:
+    - |
+      # 1. Package the Release binaries and FFmpeg into a versioned ZIP
+      $ReleaseDir = "SVT-AV1-$env:CI_COMMIT_TAG-Windows-x64"
+      New-Item -ItemType Directory -Path $ReleaseDir -Force | Out-Null
+
+      Copy-Item -Path "Bin/Release/*.exe", "Bin/Release/*.dll" -Destination $ReleaseDir -Force
+      if (Test-Path -LiteralPath "ffmpeg.exe") {
+        Copy-Item -Path "ffmpeg.exe" -Destination $ReleaseDir -Force
+      }
+
+      $ZipName = "$ReleaseDir.zip"
+      Compress-Archive -Path "$ReleaseDir/*" -DestinationPath $ZipName -Force
+
+      # 2. Ensure GitHub CLI (gh) is available
+      if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
+        winget install --id GitHub.cli --silent --accept-package-agreements --accept-source-agreements
+        $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+      }
+
+      # 3. Create or upload to the GitHub Release
+      # Uses $env:GITHUB_TOKEN automatically for authentication
+      if (gh release view "$env:CI_COMMIT_TAG" --repo "$env:GITHUB_REPO" 2>$null) {
+        gh release upload "$env:CI_COMMIT_TAG" "$ZipName" --repo "$env:GITHUB_REPO" --clobber
+      } else {
+        gh release create "$env:CI_COMMIT_TAG" "$ZipName" `
+          --repo "$env:GITHUB_REPO" `
+          --title "SVT-AV1 $env:CI_COMMIT_TAG" `
+          --notes "Automated Windows x64 release build from GitLab CI ($env:CI_COMMIT_SHA)."
+      }
 
 .windows-compiler-base:
   extends: .common-ci-base
