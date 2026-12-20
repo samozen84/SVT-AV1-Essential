@@ -393,54 +393,60 @@ artifacts: true
 Release jobs
 
 Win64 GitHub Release:
-extends: .common-ci-base
-stage: release
-image: registry.gitlab.com/aomediacodec/aom-testing/ltsc2025
-tags:
-- svt-windows-docker
-rules:
-- if: $CI_COMMIT_TAG
-needs:
-- job: Win64 (MSVC, Tests)
-artifacts: true
-parallel:
-matrix:
-- CMAKE_BUILD_TYPE: Release
-- job: Win64 FFmpeg (Static)
-artifacts: true
-optional: true
-script:
-- |
-# 1. Package Release binaries (excluding test executables) and FFmpeg into a versioned ZIP
-$ReleaseDir = "SVT-AV1-$env:CI_COMMIT_TAG-Windows-x64"
-New-Item -ItemType Directory -Path $ReleaseDir -Force | Out-Null
-Copy-Item -Path "Bin/Release/.exe", "Bin/Release/.dll" -Exclude "*Tests.exe" -Destination $ReleaseDir -Force
-if (Test-Path -LiteralPath "ffmpeg.exe") {
-Copy-Item -Path "ffmpeg.exe" -Destination $ReleaseDir -Force
-}
-$ZipName = "$ReleaseDir.zip"
-Compress-Archive -Path "$ReleaseDir/*" -DestinationPath $ZipName -Force
-# 2. Get or create the GitHub Release via GitHub REST API
-$Headers = @{
-Authorization = "Bearer $env:GITHUB_TOKEN"
-Accept        = "application/vnd.github+json"
-"User-Agent"  = "GitLab-CI"
-}
-$ApiBase = "github.com"
-try {
-$Release = Invoke-RestMethod -Uri "$ApiBase/tags/$env:CI_COMMIT_TAG" -Headers $Headers -Method Get
-} catch {
-$Body = @{
-tag_name = $env:CI_COMMIT_TAG
-name     = "SVT-AV1 $env:CI_COMMIT_TAG"
-body     = "Automated Windows x64 release build from GitLab CI ($env:CI_COMMIT_SHA)."
-} | ConvertTo-Json
-$Release = Invoke-RestMethod -Uri $ApiBase -Headers $Headers -Method Post -Body $Body -ContentType "application/json"
-}
-# 3. Delete existing asset with the same name (for idempotency) and upload the new ZIP
-$ExistingAsset = $Release.assets | Where-Object { $_.name -eq $ZipName }
-if ($ExistingAsset) {
-Invoke-RestMethod -Uri "$ApiBase/assets/$($ExistingAsset.id)" -Headers $Headers -Method Delete
-}
-$UploadUrl = ($Release.upload_url -replace '{?name,label}', '') + "?name=$ZipName"
-Invoke-RestMethod -Uri $UploadUrl -Headers $Headers -Method Post -InFile $ZipName -ContentType "application/zip"
+  extends: .common-ci-base
+  stage: release
+  image: registry.gitlab.com/aomediacodec/aom-testing/ltsc2025
+  tags:
+    - svt-windows-docker
+  rules:
+    - if: $CI_COMMIT_TAG
+  needs:
+    - job: Win64 (MSVC, Tests)
+      artifacts: true
+      parallel:
+        matrix:
+          - CMAKE_BUILD_TYPE: Release
+    - job: Win64 FFmpeg (Static)
+      artifacts: true
+      optional: true
+  script:
+    - |
+      # 1. Package Release binaries (excluding test executables) and FFmpeg into a versioned ZIP
+      $ReleaseDir = "SVT-AV1-$env:CI_COMMIT_TAG-Windows-x64"
+      New-Item -ItemType Directory -Path $ReleaseDir -Force | Out-Null
+
+      Copy-Item -Path "Bin/Release/*.exe", "Bin/Release/*.dll" -Exclude "*Tests.exe" -Destination $ReleaseDir -Force
+      if (Test-Path -LiteralPath "ffmpeg.exe") {
+        Copy-Item -Path "ffmpeg.exe" -Destination $ReleaseDir -Force
+      }
+
+      $ZipName = "$ReleaseDir.zip"
+      Compress-Archive -Path "$ReleaseDir/*" -DestinationPath $ZipName -Force
+
+      # 2. Get or create the GitHub Release via GitHub REST API
+      $Headers = @{
+        Authorization = "Bearer $env:GITHUB_TOKEN"
+        Accept        = "application/vnd.github+json"
+        "User-Agent"  = "GitLab-CI"
+      }
+      $ApiBase = "https://github.com"
+
+      try {
+        $Release = Invoke-RestMethod -Uri "$ApiBase/tags/$env:CI_COMMIT_TAG" -Headers $Headers -Method Get
+      } catch {
+        $Body = @{
+          tag_name = $env:CI_COMMIT_TAG
+          name     = "SVT-AV1 $env:CI_COMMIT_TAG"
+          body     = "Automated Windows x64 release build from GitLab CI ($env:CI_COMMIT_SHA)."
+        } | ConvertTo-Json
+        $Release = Invoke-RestMethod -Uri $ApiBase -Headers $Headers -Method Post -Body $Body -ContentType "application/json"
+      }
+
+      # 3. Delete existing asset with the same name (for idempotency) and upload the new ZIP
+      $ExistingAsset = $Release.assets | Where-Object { $_.name -eq $ZipName }
+      if ($ExistingAsset) {
+        Invoke-RestMethod -Uri "$ApiBase/assets/$($ExistingAsset.id)" -Headers $Headers -Method Delete
+      }
+
+      $UploadUrl = ($Release.upload_url -replace '\{\?name,label\}', '') + "?name=$ZipName"
+      Invoke-RestMethod -Uri $UploadUrl -Headers $Headers -Method Post -InFile $ZipName -ContentType "application/zip"
